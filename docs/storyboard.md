@@ -275,6 +275,7 @@ line; placements list `character` at `position` with default expression.
   2. `krikri` (`neutral`): Le Trépord. Strange name. Strange little village. Still no sign of Nicolas.
   3. narration: She carries a letter from a neighbor: Nicolas was taken by monsters, and the letter begs her to warn the king at Dame Carcasse of the danger the kidnappers bring.
   4. narration: She has no idea where Nicolas is being held. Somewhere in the village, an alehouse is making noise.
+  5. `krikri` (`neutral`): Let's start with this place.
 - **Transition:** `next_scene: "tavern"`
 
 ### 2. `tavern`

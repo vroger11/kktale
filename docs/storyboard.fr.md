@@ -50,6 +50,7 @@ anglaise) ; seule la partie textuelle est traduite ici.
 2. `krikri` : Le Trépord. Drôle de nom. Drôle de petit village. Toujours aucune trace de Nicolas.
 3. narration : Elle porte une lettre d'une voisine : Nicolas a été enlevé par des monstres, et la lettre la supplie d'avertir le roi à Dame Carcasse du danger que représentent les ravisseurs.
 4. narration : Elle n'a aucune idée d'où Nicolas est retenu. Quelque part dans le village, une taverne fait du bruit.
+5. `krikri` : Commençons par cet endroit.
 
 ### 2. `tavern`
 
