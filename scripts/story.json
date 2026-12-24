@@ -177,7 +177,7 @@
   },
   "scenes": {
     "village_arrival": {
-      "background": "bg_village_dock.png",
+      "background": "treport.svg",
       "tint": [
         34,
         52,
