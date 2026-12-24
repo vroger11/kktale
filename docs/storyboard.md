@@ -1,7 +1,7 @@
 # Storyboard — Krikri's Tales (kktales)
 
 Production storyboard for the original burlesque medieval adventure of Krikri, built on the
-existing MyVN engine. Nothing in `scripts/story.json` or the engine has been changed yet; this
+existing KKTale engine. Nothing in `scripts/story.json` or the engine has been changed yet; this
 document is the story/design source for the next session to turn into story data and assets.
 
 ## Story overview
@@ -68,7 +68,7 @@ Recommended implementation for the build session:
   and hints, Save/Title buttons, status messages, narration label, choice prompt, ending screen
   buttons/hints, and startup/save error messages. The full French label list is in
   `docs/storyboard.fr.md`.
-- Select locale with `MYVN_LOCALE=en|fr` (useful for tests), otherwise follow the system locale
+- Select locale with `KKTALE_LOCALE=en|fr` (useful for tests), otherwise follow the system locale
   with `en` fallback. Offer an in-game language toggle on the title screen, and ensure switching
   updates visible UI and story text. Keep locale out of the versioned save envelope unless it can
   be added without breaking existing saves.
@@ -1132,7 +1132,7 @@ line; placements list `character` at `position` with default expression.
    localized values above, and `"start_scene": "village_arrival"`.
 3. Add the characters map with localized display names, RGB colors, and `sprites` filename maps.
 4. Implement the bilingual text resolution and UI string catalog described in the Localization
-   section, including `MYVN_LOCALE` support and an English/French title-screen toggle.
+   section, including `KKTALE_LOCALE` support and an English/French title-screen toggle.
 5. Drop supplied backgrounds and sprites into `assets/backgrounds/` and `assets/sprites/`;
    missing files fall back to placeholders and the game remains playable.
 6. Verify all routes:
@@ -1142,8 +1142,8 @@ line; placements list `character` at `position` with default expression.
    - prison: QTE, accept quest -> Louloute direct, decline quest -> David -> Louloute
    - Roro rescue: fight/yield/argue choices all reach `free_roro_awaken`
    - finale: cave fight choices/reaction scenes, Louloute freeing Nicolas, D. destroyed or redeemed with Louloute, both ending choices
-7. Smoke test headlessly with `SDL_VIDEODRIVER=dummy uv run --locked myvn` in both
-   `MYVN_LOCALE=en` and `MYVN_LOCALE=fr`, then run `uv run --locked pytest`,
+7. Smoke test headlessly with `SDL_VIDEODRIVER=dummy uv run --locked kktale` in both
+   `KKTALE_LOCALE=en` and `KKTALE_LOCALE=fr`, then run `uv run --locked pytest`,
    `uv run --locked ruff check .`, `uv run --locked ruff format --check .`, and
    `uv run --locked ty check`.
 8. Keep `dialogue.py`, `choices.py`, `save.py`, and `game.py` free of pygame imports unless custom
