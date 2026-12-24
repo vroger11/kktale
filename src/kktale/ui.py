@@ -1448,6 +1448,8 @@ class GameScreen:
         Callback that returns to the title screen.
     on_ending : Callable[[Scene], None]
         Callback invoked with the final scene when the story ends.
+    on_quit : Callable[[], None]
+        Callback that exits the application.
     on_locale_change : Callable[[str], None] or None, optional
         Callback invoked when the player selects another language.
     """
@@ -1461,6 +1463,7 @@ class GameScreen:
         locale: str = "en",
         on_title: Callable[[], None],
         on_ending: Callable[[Scene], None],
+        on_quit: Callable[[], None],
         on_locale_change: Callable[[str], None] | None = None,
     ) -> None:
         """Initialize the game screen and synchronize its first scene."""
@@ -1470,6 +1473,7 @@ class GameScreen:
         self._locale = locale
         self._on_title = on_title
         self._on_ending = on_ending
+        self._on_quit = on_quit
         self._on_locale_change = on_locale_change
         self._screen_size = (SCREEN_WIDTH, SCREEN_HEIGHT)
 
@@ -1809,9 +1813,9 @@ class GameScreen:
         """Create or rebuild the localized pause-menu buttons."""
         center_x = _PAUSE_RECT.centerx
         button_width = 340
-        button_height = 48
-        gap = 12
-        start_y = _PAUSE_RECT.top + 104
+        button_height = 44
+        gap = 10
+        start_y = _PAUSE_RECT.top + 100
         self._pause_buttons = [
             Button(
                 ui_text("resume", self._locale),
@@ -1822,7 +1826,7 @@ class GameScreen:
                     button_height,
                 ),
                 self._close_pause,
-                font_size=27,
+                font_size=25,
                 accent=COLOR_ACCENT,
             ),
             Button(
@@ -1834,7 +1838,7 @@ class GameScreen:
                     button_height,
                 ),
                 self._open_history_from_pause,
-                font_size=27,
+                font_size=25,
                 accent=COLOR_GOLD,
             ),
             Button(
@@ -1846,7 +1850,7 @@ class GameScreen:
                     button_height,
                 ),
                 self._save_game,
-                font_size=27,
+                font_size=25,
                 accent=COLOR_ACCENT,
             ),
             Button(
@@ -1858,7 +1862,19 @@ class GameScreen:
                     button_height,
                 ),
                 self._on_title,
-                font_size=27,
+                font_size=25,
+                accent=COLOR_SLATE,
+            ),
+            Button(
+                ui_text("quit", self._locale),
+                pygame.Rect(
+                    center_x - button_width // 2,
+                    start_y + 4 * (button_height + gap),
+                    button_width,
+                    button_height,
+                ),
+                self._on_quit,
+                font_size=25,
                 accent=COLOR_SLATE,
             ),
         ]
@@ -2421,7 +2437,7 @@ class GameScreen:
         )
 
     def _draw_pause(self, surface: pygame.Surface) -> None:
-        """Draw the pause menu with resume, history, save, and language options.
+        """Draw the pause menu with resume, history, save, title, quit, and language options.
 
         Parameters
         ----------

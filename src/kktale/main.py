@@ -322,6 +322,7 @@ class GameApp:
             locale=self._locale,
             on_title=self._show_title,
             on_ending=self._show_ending,
+            on_quit=self.quit,
             on_locale_change=self._set_locale,
         )
 
