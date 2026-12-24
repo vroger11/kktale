@@ -5,8 +5,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import cast
 
 import pygame
+from pygame.typing import ColorLike, Point, RectLike
 
 from kktale.characters import CharacterStage
 from kktale.choices import Choice, ChoiceError
@@ -21,6 +23,8 @@ __all__ = [
     "EndingScreen",
     "GameScreen",
     "TitleScreen",
+    "configure_render_scale",
+    "create_frame_canvas",
     "draw_text",
     "wrap_text",
 ]
@@ -71,6 +75,300 @@ _RIGHT_CONTENT_WIDTH = _RIGHT_PAGE_RECT.width - 80
 _RIGHT_CONTENT_TOP = _RIGHT_PAGE_RECT.top + 72
 _RIGHT_CONTENT_BOTTOM = _RIGHT_PAGE_RECT.bottom - 62
 _PAUSE_RECT = pygame.Rect(320, 86, 640, 548)
+
+_RENDER_SCALE = 1.0
+
+
+def configure_render_scale(scale: float) -> None:
+    """Set the design-to-pixel scale used for new surfaces and fonts.
+
+    Layout stays expressed in 1280x720 design coordinates; surfaces and vector
+    primitives are created at native resolution using this multiplier.
+
+    Parameters
+    ----------
+    scale : float
+        Native pixels per design pixel. Must be positive.
+    """
+    global _RENDER_SCALE
+    if scale <= 0.0:
+        raise ValueError("scale must be positive")
+    _RENDER_SCALE = float(scale)
+
+
+def _scale_of(surface: pygame.Surface) -> float:
+    """Return the design-to-pixel scale attached to a surface.
+
+    Parameters
+    ----------
+    surface : pygame.Surface
+        Surface to inspect.
+
+    Returns
+    -------
+    float
+        Scale factor, or ``1.0`` for raw surfaces.
+    """
+    if isinstance(surface, _Canvas):
+        return surface.ui_scale
+    return 1.0
+
+
+def _native_size(size: tuple[float, float], scale: float | None = None) -> tuple[int, int]:
+    """Convert a design-space size into native pixel dimensions.
+
+    Parameters
+    ----------
+    size : tuple[float, float]
+        Design width and height.
+    scale : float or None, optional
+        Scale factor. Defaults to the configured render scale.
+
+    Returns
+    -------
+    tuple[int, int]
+        Native pixel size.
+    """
+    factor = _RENDER_SCALE if scale is None else scale
+    return max(1, round(size[0] * factor)), max(1, round(size[1] * factor))
+
+
+def _scale_point(point: Point, scale: float) -> tuple[int, int]:
+    """Scale a design-space point into native pixels."""
+    return round(point[0] * scale), round(point[1] * scale)
+
+
+def _scale_rect(rect: RectLike, scale: float) -> pygame.Rect:
+    """Scale a design-space rectangle into native pixels."""
+    source = pygame.Rect(cast(pygame.Rect, rect))
+    x = round(source.x * scale)
+    y = round(source.y * scale)
+    width = max(1, round(source.width * scale))
+    height = max(1, round(source.height * scale))
+    return pygame.Rect(x, y, width, height)
+
+
+def _scale_width(width: float, scale: float) -> int:
+    """Scale a stroke width, preserving zero (filled shapes)."""
+    if width <= 0:
+        return 0
+    return max(1, round(width * scale))
+
+
+def _scale_radius(radius: float, scale: float) -> int:
+    """Scale a corner radius, preserving negative sentinel values."""
+    if radius < 0:
+        return int(radius)
+    if radius == 0:
+        return 0
+    return max(1, round(radius * scale))
+
+
+class _Canvas(pygame.Surface):
+    """Native-resolution surface addressed with design-space coordinates.
+
+    It behaves like a regular surface whose pixel size matches the native
+    render size, while ``blit``, ``fill`` and clipping accept 1280x720
+    design-space coordinates that are scaled on the fly.
+    """
+
+    def __init__(self, design_size: tuple[int, int], flags: int = 0) -> None:
+        """Create a surface sized for the configured render scale."""
+        self.ui_scale = _RENDER_SCALE
+        super().__init__(_native_size(design_size, self.ui_scale), flags)
+
+    def blit(
+        self,
+        source: pygame.Surface,
+        dest: Point | RectLike = (0, 0),
+        area: RectLike | None = None,
+        special_flags: int = 0,
+    ) -> pygame.Rect:
+        """Blit a native-resolution source at a design-space destination."""
+        if isinstance(dest, pygame.Rect):
+            native_dest = _scale_rect(dest, self.ui_scale).topleft
+        else:
+            native_dest = _scale_point(cast(Point, dest), self.ui_scale)
+        native_area = None if area is None else _scale_rect(area, self.ui_scale)
+        return super().blit(source, native_dest, native_area, special_flags)
+
+    def fill(
+        self,
+        color: ColorLike,
+        rect: RectLike | None = None,
+        special_flags: int = 0,
+    ) -> pygame.Rect:
+        """Fill the whole surface or a design-space rectangle."""
+        native_rect = None if rect is None else _scale_rect(rect, self.ui_scale)
+        return super().fill(color, native_rect, special_flags)
+
+    def set_clip(self, rect: RectLike | None, /) -> None:
+        """Set the clipping rectangle from design-space coordinates."""
+        native_rect = None if rect is None else _scale_rect(rect, self.ui_scale)
+        super().set_clip(native_rect)
+
+    def get_clip(self) -> pygame.Rect:
+        """Return the current clip rectangle in design-space coordinates."""
+        clip = super().get_clip()
+        factor = self.ui_scale
+        return pygame.Rect(
+            round(clip.x / factor),
+            round(clip.y / factor),
+            round(clip.width / factor),
+            round(clip.height / factor),
+        )
+
+
+def create_frame_canvas() -> _Canvas:
+    """Create the native-resolution frame target in design coordinates.
+
+    Returns
+    -------
+    _Canvas
+        Surface sized for the configured render scale and usable as a regular
+        pygame surface for presentation.
+    """
+    return _Canvas((SCREEN_WIDTH, SCREEN_HEIGHT))
+
+
+class _ScaledDraw:
+    """Proxy for :mod:`pygame.draw` that scales design-space geometry."""
+
+    def _scaled(self, surface: pygame.Surface) -> float | None:
+        """Return a non-unit scale factor when scaling is required."""
+        if not isinstance(surface, _Canvas):
+            return None
+        return surface.ui_scale
+
+    def rect(
+        self,
+        surface: pygame.Surface,
+        color: RGB | RGBA,
+        rect: RectLike,
+        width: int = 0,
+        border_radius: int = 0,
+        **kwargs: int,
+    ) -> pygame.Rect:
+        """Draw a rectangle using design-space geometry."""
+        scale = self._scaled(surface)
+        if scale is None:
+            return _raw_draw.rect(
+                surface, color, rect, width=width, border_radius=border_radius, **kwargs
+            )
+        scaled_kwargs = {key: _scale_radius(value, scale) for key, value in kwargs.items()}
+        return _raw_draw.rect(
+            surface,
+            color,
+            _scale_rect(rect, scale),
+            width=_scale_width(width, scale),
+            border_radius=_scale_radius(border_radius, scale),
+            **scaled_kwargs,
+        )
+
+    def line(
+        self,
+        surface: pygame.Surface,
+        color: RGB | RGBA,
+        start_pos: Point,
+        end_pos: Point,
+        width: int = 1,
+    ) -> pygame.Rect:
+        """Draw a line segment using design-space geometry."""
+        scale = self._scaled(surface)
+        if scale is None:
+            return _raw_draw.line(surface, color, start_pos, end_pos, width=width)
+        return _raw_draw.line(
+            surface,
+            color,
+            _scale_point(start_pos, scale),
+            _scale_point(end_pos, scale),
+            width=_scale_width(width, scale),
+        )
+
+    def circle(
+        self,
+        surface: pygame.Surface,
+        color: RGB | RGBA,
+        center: Point,
+        radius: float,
+        width: int = 0,
+        **kwargs: bool,
+    ) -> pygame.Rect:
+        """Draw a circle using design-space geometry."""
+        scale = self._scaled(surface)
+        if scale is None:
+            return _raw_draw.circle(surface, color, center, radius, width=width, **kwargs)
+        return _raw_draw.circle(
+            surface,
+            color,
+            _scale_point(center, scale),
+            max(1, round(radius * scale)),
+            width=_scale_width(width, scale),
+            **kwargs,
+        )
+
+    def polygon(
+        self,
+        surface: pygame.Surface,
+        color: RGB | RGBA,
+        points: Sequence[Point],
+        width: int = 0,
+    ) -> pygame.Rect:
+        """Draw a polygon using design-space geometry."""
+        scale = self._scaled(surface)
+        if scale is None:
+            return _raw_draw.polygon(surface, color, points, width=width)
+        native_points = [_scale_point(point, scale) for point in points]
+        return _raw_draw.polygon(surface, color, native_points, width=_scale_width(width, scale))
+
+
+_raw_draw = pygame.draw
+draw = _ScaledDraw()
+
+
+class _ScaledFont(pygame.font.Font):
+    """Font rendering at native resolution while measuring in design pixels."""
+
+    def __init__(self, size: int, *, bold: bool = False) -> None:
+        """Load a native-sized font whose metrics use design pixels."""
+        self.ui_scale = _RENDER_SCALE
+        self._cache: dict[tuple[object, ...], pygame.Surface] = {}
+        super().__init__(None, max(1, round(size * self.ui_scale)))
+        super().set_bold(bold)
+
+    def size(self, text: str | bytes, /) -> tuple[int, int]:
+        """Return text metrics converted back to design pixels."""
+        width, height = super().size(text)
+        return round(width / self.ui_scale), round(height / self.ui_scale)
+
+    def get_linesize(self) -> int:
+        """Return the line height in design pixels."""
+        return max(1, round(super().get_linesize() / self.ui_scale))
+
+    def render(
+        self,
+        text: str | bytes | None,
+        antialias: bool,
+        color: ColorLike,
+        bgcolor: ColorLike | None = None,
+        wraplength: int = 0,
+    ) -> pygame.Surface:
+        """Render cached native-resolution text."""
+        key = (
+            text,
+            antialias,
+            str(color),
+            None if bgcolor is None else str(bgcolor),
+            wraplength,
+        )
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        image = super().render(text, antialias, color, bgcolor, wraplength)
+        if len(self._cache) >= 1024:
+            self._cache.clear()
+        self._cache[key] = image
+        return image
 
 
 def _clamp_channel(value: float) -> int:
@@ -166,9 +464,7 @@ def _load_font(size: int, *, bold: bool = False) -> pygame.font.Font:
     pygame.font.Font
         The configured font object.
     """
-    font = pygame.font.Font(None, size)
-    font.set_bold(bold)
-    return font
+    return _ScaledFont(size, bold=bold)
 
 
 def draw_text(
@@ -204,9 +500,15 @@ def draw_text(
         The rectangle occupied by the rendered text.
     """
     image = font.render(text, True, color)
-    rect = image.get_rect()
+    factor = _scale_of(surface)
+    rect = pygame.Rect(
+        0,
+        0,
+        max(1, round(image.get_width() / factor)),
+        max(1, round(image.get_height() / factor)),
+    )
     setattr(rect, anchor, (round(position[0]), round(position[1])))
-    surface.blit(image, rect)
+    surface.blit(image, rect.topleft)
     return rect
 
 
@@ -315,9 +617,9 @@ def _draw_ornament(surface: pygame.Surface, center_x: int, y: int, width: int, c
         Line and diamond color.
     """
     half = width // 2
-    pygame.draw.line(surface, color, (center_x - half, y), (center_x - 10, y), 2)
-    pygame.draw.line(surface, color, (center_x + 10, y), (center_x + half, y), 2)
-    pygame.draw.polygon(
+    draw.line(surface, color, (center_x - half, y), (center_x - 10, y), 2)
+    draw.line(surface, color, (center_x + 10, y), (center_x + half, y), 2)
+    draw.polygon(
         surface,
         color,
         [
@@ -370,28 +672,28 @@ def _build_backdrop(
 
     for y in range(height):
         ratio = y / max(1, height - 1)
-        pygame.draw.line(surface, _mix(top_color, bottom_color, ratio), (0, y), (width - 1, y))
+        draw.line(surface, _mix(top_color, bottom_color, ratio), (0, y), (width - 1, y))
 
     for _ in range(110):
         x = rng.randint(0, width - 1)
         y = rng.randint(0, max(1, horizon_y - 12))
         star_color = _mix(top_color, (255, 250, 235), rng.uniform(0.35, 0.95))
-        pygame.draw.circle(surface, star_color, (x, y), rng.choice((1, 1, 1, 2)))
+        draw.circle(surface, star_color, (x, y), rng.choice((1, 1, 1, 2)))
 
     moon_x = int(width * moon_position[0])
     moon_y = int(height * moon_position[1])
     if moon:
         glow = pygame.Surface(size, pygame.SRCALPHA)
-        pygame.draw.circle(glow, (246, 226, 170, 20), (moon_x, moon_y), 98)
-        pygame.draw.circle(glow, (246, 226, 170, 34), (moon_x, moon_y), 68)
+        draw.circle(glow, (246, 226, 170, 20), (moon_x, moon_y), 98)
+        draw.circle(glow, (246, 226, 170, 34), (moon_x, moon_y), 68)
         surface.blit(glow, (0, 0))
-        pygame.draw.circle(surface, (247, 234, 194), (moon_x, moon_y), 40)
-        pygame.draw.circle(surface, (230, 214, 174), (moon_x - 12, moon_y - 9), 8)
-        pygame.draw.circle(surface, (230, 214, 174), (moon_x + 14, moon_y + 10), 6)
-        pygame.draw.circle(surface, (230, 214, 174), (moon_x + 4, moon_y - 18), 4)
+        draw.circle(surface, (247, 234, 194), (moon_x, moon_y), 40)
+        draw.circle(surface, (230, 214, 174), (moon_x - 12, moon_y - 9), 8)
+        draw.circle(surface, (230, 214, 174), (moon_x + 14, moon_y + 10), 6)
+        draw.circle(surface, (230, 214, 174), (moon_x + 4, moon_y - 18), 4)
 
     hill_color = _mix(bottom_color, (4, 7, 18), 0.7)
-    pygame.draw.polygon(
+    draw.polygon(
         surface,
         hill_color,
         [
@@ -403,7 +705,7 @@ def _build_backdrop(
             (int(width * 0.34), horizon_y),
         ],
     )
-    pygame.draw.polygon(
+    draw.polygon(
         surface,
         hill_color,
         [
@@ -426,9 +728,9 @@ def _build_backdrop(
         x = reflection_center - spread // 2 + rng.randint(-18, 18)
         segment_width = rng.randint(26, 42 + spread)
         color = _mix(base_reflection, bottom_color, min(0.8, index / 34))
-        pygame.draw.line(surface, color, (x, reflection_y), (x + segment_width, reflection_y), 2)
+        draw.line(surface, color, (x, reflection_y), (x + segment_width, reflection_y), 2)
 
-    pygame.draw.line(
+    draw.line(
         surface,
         _mix(bottom_color, (225, 235, 255), 0.45),
         (0, horizon_y),
@@ -454,22 +756,22 @@ def _build_desk_backdrop(size: tuple[int, int], *, seed: int = 7) -> pygame.Surf
         Newly created desk surface.
     """
     width, height = size
-    surface = pygame.Surface(size)
+    surface = _Canvas(size)
     rng = random.Random(seed)
     for y in range(height):
         ratio = y / max(1, height - 1)
         color = _mix((28, 18, 16), (49, 31, 24), ratio)
-        pygame.draw.line(surface, color, (0, y), (width - 1, y))
+        draw.line(surface, color, (0, y), (width - 1, y))
     for _ in range(70):
         y = rng.randint(0, height - 1)
         x = rng.randint(-80, width)
         length = rng.randint(100, 420)
         grain = _mix((38, 24, 20), (66, 44, 32), rng.uniform(0.2, 0.8))
-        pygame.draw.line(surface, grain, (x, y), (x + length, y), 1)
-    vignette = pygame.Surface(size, pygame.SRCALPHA)
+        draw.line(surface, grain, (x, y), (x + length, y), 1)
+    vignette = _Canvas(size, pygame.SRCALPHA)
     for step in range(90):
         alpha = int(step * 1.6)
-        pygame.draw.rect(
+        draw.rect(
             vignette,
             (0, 0, 0, alpha),
             (step, step, width - step * 2, height - step * 2),
@@ -495,16 +797,16 @@ def _build_title_backdrop(size: tuple[int, int]) -> pygame.Surface:
     width, height = size
     surface = _build_desk_backdrop(size, seed=11)
     cover = pygame.Rect((width - 940) // 2, (height - 672) // 2, 940, 672)
-    pygame.draw.rect(surface, (8, 5, 5), cover.move(8, 10), border_radius=22)
-    pygame.draw.rect(surface, COLOR_LEATHER, cover, border_radius=22)
-    pygame.draw.rect(surface, COLOR_LEATHER_DARK, cover, width=6, border_radius=22)
+    draw.rect(surface, (8, 5, 5), cover.move(8, 10), border_radius=22)
+    draw.rect(surface, COLOR_LEATHER, cover, border_radius=22)
+    draw.rect(surface, COLOR_LEATHER_DARK, cover, width=6, border_radius=22)
     inner = cover.inflate(-34, -34)
-    pygame.draw.rect(surface, COLOR_GOLD_DARK, inner, width=3, border_radius=14)
-    pygame.draw.rect(surface, COLOR_GOLD, inner.inflate(-12, -12), width=1, border_radius=10)
+    draw.rect(surface, COLOR_GOLD_DARK, inner, width=3, border_radius=14)
+    draw.rect(surface, COLOR_GOLD, inner.inflate(-12, -12), width=1, border_radius=10)
 
     spine = pygame.Rect(cover.left, cover.top, 58, cover.height)
-    pygame.draw.rect(surface, _shade(COLOR_LEATHER, 0.72), spine, border_radius=22)
-    pygame.draw.line(
+    draw.rect(surface, _shade(COLOR_LEATHER, 0.72), spine, border_radius=22)
+    draw.line(
         surface,
         COLOR_GOLD_DARK,
         (spine.right - 4, cover.top + 18),
@@ -512,7 +814,7 @@ def _build_title_backdrop(size: tuple[int, int]) -> pygame.Surface:
         2,
     )
     for y in (cover.top + 54, cover.bottom - 54):
-        pygame.draw.rect(surface, COLOR_GOLD, (spine.left + 16, y - 10, 26, 20), border_radius=4)
+        draw.rect(surface, COLOR_GOLD, (spine.left + 16, y - 10, 26, 20), border_radius=4)
 
     for corner_x, corner_y in (
         (inner.left + 26, inner.top + 26),
@@ -520,8 +822,8 @@ def _build_title_backdrop(size: tuple[int, int]) -> pygame.Surface:
         (inner.left + 26, inner.bottom - 26),
         (inner.right - 26, inner.bottom - 26),
     ):
-        pygame.draw.circle(surface, COLOR_GOLD_DARK, (corner_x, corner_y), 10, 2)
-        pygame.draw.circle(surface, COLOR_GOLD, (corner_x, corner_y), 3)
+        draw.circle(surface, COLOR_GOLD_DARK, (corner_x, corner_y), 10, 2)
+        draw.circle(surface, COLOR_GOLD, (corner_x, corner_y), 3)
     return surface
 
 
@@ -543,7 +845,7 @@ def _build_ending_backdrop(size: tuple[int, int]) -> pygame.Surface:
     for _ in range(60):
         x = rng.randint(0, size[0] - 1)
         y = rng.randint(0, size[1] // 2)
-        pygame.draw.circle(surface, (214, 194, 152), (x, y), rng.choice((1, 1, 2)))
+        draw.circle(surface, (214, 194, 152), (x, y), rng.choice((1, 1, 2)))
     return surface
 
 
@@ -561,16 +863,16 @@ def _build_book_base(size: tuple[int, int]) -> pygame.Surface:
         Pre-rendered desk, book cover, and parchment pages.
     """
     surface = _build_desk_backdrop(size, seed=5)
-    pygame.draw.rect(surface, (10, 6, 6), _BOOK_COVER_RECT.move(0, 8), border_radius=22)
-    pygame.draw.rect(surface, COLOR_LEATHER, _BOOK_COVER_RECT, border_radius=20)
-    pygame.draw.rect(surface, COLOR_LEATHER_DARK, _BOOK_COVER_RECT, width=4, border_radius=20)
+    draw.rect(surface, (10, 6, 6), _BOOK_COVER_RECT.move(0, 8), border_radius=22)
+    draw.rect(surface, COLOR_LEATHER, _BOOK_COVER_RECT, border_radius=20)
+    draw.rect(surface, COLOR_LEATHER_DARK, _BOOK_COVER_RECT, width=4, border_radius=20)
 
     for page in (_LEFT_PAGE_RECT, _RIGHT_PAGE_RECT):
-        pygame.draw.rect(surface, COLOR_PARCHMENT, page, border_radius=6)
-        pygame.draw.rect(surface, (176, 154, 118), page, width=2, border_radius=6)
+        draw.rect(surface, COLOR_PARCHMENT, page, border_radius=6)
+        draw.rect(surface, (176, 154, 118), page, width=2, border_radius=6)
         for offset in range(1, 4):
             edge_x = page.left - offset
-            pygame.draw.line(
+            draw.line(
                 surface,
                 _mix(COLOR_PARCHMENT_DARK, COLOR_LEATHER, offset / 5),
                 (edge_x, page.top + 10),
@@ -578,16 +880,16 @@ def _build_book_base(size: tuple[int, int]) -> pygame.Surface:
                 1,
             )
 
-    spine = pygame.Surface((40, _LEFT_PAGE_RECT.height), pygame.SRCALPHA)
+    spine = _Canvas((40, _LEFT_PAGE_RECT.height), pygame.SRCALPHA)
     for x in range(40):
         alpha = int(70 * (1 - x / 39))
-        pygame.draw.line(spine, (60, 40, 28, alpha), (x, 0), (x, _LEFT_PAGE_RECT.height))
+        draw.line(spine, (60, 40, 28, alpha), (x, 0), (x, _LEFT_PAGE_RECT.height))
     surface.blit(spine, (_RIGHT_PAGE_RECT.left, _RIGHT_PAGE_RECT.top))
     surface.blit(
         pygame.transform.flip(spine, True, False),
         (_LEFT_PAGE_RECT.right - 40, _LEFT_PAGE_RECT.top),
     )
-    pygame.draw.line(
+    draw.line(
         surface,
         (92, 62, 48),
         (_LEFT_PAGE_RECT.right + 4, _LEFT_PAGE_RECT.top + 8),
@@ -706,7 +1008,7 @@ class Button:
             Target surface.
         """
         shadow_rect = self.rect.move(4, 5)
-        pygame.draw.rect(surface, COLOR_SHADOW, shadow_rect, border_radius=12)
+        draw.rect(surface, COLOR_SHADOW, shadow_rect, border_radius=12)
         if not self._enabled:
             fill = (27, 33, 55)
             border = (54, 64, 92)
@@ -723,10 +1025,10 @@ class Button:
             label_color = COLOR_TEXT
             bar_color = self._accent
 
-        pygame.draw.rect(surface, fill, self.rect, border_radius=12)
-        pygame.draw.rect(surface, border, self.rect, width=2, border_radius=12)
+        draw.rect(surface, fill, self.rect, border_radius=12)
+        draw.rect(surface, border, self.rect, width=2, border_radius=12)
         bar_rect = pygame.Rect(self.rect.left + 12, self.rect.top + 13, 5, self.rect.height - 26)
-        pygame.draw.rect(surface, bar_color, bar_rect, border_radius=3)
+        draw.rect(surface, bar_color, bar_rect, border_radius=3)
         draw_text(
             surface,
             self.label,
@@ -806,10 +1108,10 @@ class _BookChoice:
         """
         fill = (226, 206, 162) if self._hovered else COLOR_PARCHMENT_LIGHT
         border = COLOR_GOLD_DARK if self._hovered else (158, 130, 92)
-        pygame.draw.rect(surface, fill, self.rect, border_radius=8)
-        pygame.draw.rect(surface, border, self.rect, width=2, border_radius=8)
+        draw.rect(surface, fill, self.rect, border_radius=8)
+        draw.rect(surface, border, self.rect, width=2, border_radius=8)
         bar = pygame.Rect(self.rect.left + 10, self.rect.top + 10, 5, self.rect.height - 20)
-        pygame.draw.rect(surface, COLOR_GOLD_DARK, bar, border_radius=2)
+        draw.rect(surface, COLOR_GOLD_DARK, bar, border_radius=2)
         y = self.rect.top + 9
         for line in self._lines:
             draw_text(
@@ -1358,7 +1660,7 @@ class GameScreen:
         self._stage.draw(self._scene_canvas)
         self._illustration = pygame.transform.smoothscale(
             self._scene_canvas,
-            _ILLUSTRATION_RECT.size,
+            _native_size(_ILLUSTRATION_RECT.size),
         )
         self._art_dirty = False
 
@@ -1952,8 +2254,8 @@ class GameScreen:
         )
         _draw_ornament(surface, center_x, _LEFT_PAGE_RECT.top + 74, 220, COLOR_GOLD_DARK)
 
-        pygame.draw.rect(surface, (98, 76, 52), _ILLUSTRATION_RECT.inflate(12, 12), border_radius=4)
-        pygame.draw.rect(
+        draw.rect(surface, (98, 76, 52), _ILLUSTRATION_RECT.inflate(12, 12), border_radius=4)
+        draw.rect(
             surface,
             COLOR_PARCHMENT_DARK,
             _ILLUSTRATION_RECT.inflate(6, 6),
@@ -1962,7 +2264,7 @@ class GameScreen:
         self._refresh_illustration()
         if self._illustration is not None:
             surface.blit(self._illustration, _ILLUSTRATION_RECT.topleft)
-        pygame.draw.rect(surface, (64, 44, 30), _ILLUSTRATION_RECT, width=2)
+        draw.rect(surface, (64, 44, 30), _ILLUSTRATION_RECT, width=2)
 
         del scene
         _draw_ornament(surface, center_x, _ILLUSTRATION_RECT.bottom + 52, 180, COLOR_GOLD_DARK)
@@ -2033,7 +2335,7 @@ class GameScreen:
                 speaker_name = profile.display_name(self._locale)
                 speaker_color = _readable_accent(profile.color)
 
-        pygame.draw.rect(surface, speaker_color, pygame.Rect(left, top - 2, 6, 28), border_radius=3)
+        draw.rect(surface, speaker_color, pygame.Rect(left, top - 2, 6, 28), border_radius=3)
         draw_text(
             surface,
             speaker_name,
@@ -2126,15 +2428,15 @@ class GameScreen:
         surface : pygame.Surface
             Target surface.
         """
-        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        overlay = _Canvas((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
         overlay.fill((8, 6, 8, 176))
         surface.blit(overlay, (0, 0))
 
         card = _PAUSE_RECT
-        pygame.draw.rect(surface, (10, 7, 6), card.move(8, 10), border_radius=20)
-        pygame.draw.rect(surface, COLOR_PARCHMENT, card, border_radius=16)
-        pygame.draw.rect(surface, COLOR_LEATHER_DARK, card, width=4, border_radius=16)
-        pygame.draw.rect(
+        draw.rect(surface, (10, 7, 6), card.move(8, 10), border_radius=20)
+        draw.rect(surface, COLOR_PARCHMENT, card, border_radius=16)
+        draw.rect(surface, COLOR_LEATHER_DARK, card, width=4, border_radius=16)
+        draw.rect(
             surface,
             COLOR_GOLD_DARK,
             card.inflate(-22, -22),
@@ -2192,17 +2494,15 @@ class GameScreen:
         surface : pygame.Surface
             Target surface.
         """
-        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        overlay = _Canvas((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
         overlay.fill((8, 6, 8, 196))
         surface.blit(overlay, (0, 0))
 
         page_rect = pygame.Rect(74, 36, 1132, 648)
-        pygame.draw.rect(surface, (10, 7, 6), page_rect.move(8, 10), border_radius=20)
-        pygame.draw.rect(surface, COLOR_PARCHMENT, page_rect, border_radius=16)
-        pygame.draw.rect(surface, COLOR_LEATHER_DARK, page_rect, width=4, border_radius=16)
-        pygame.draw.rect(
-            surface, COLOR_GOLD_DARK, page_rect.inflate(-22, -22), width=2, border_radius=12
-        )
+        draw.rect(surface, (10, 7, 6), page_rect.move(8, 10), border_radius=20)
+        draw.rect(surface, COLOR_PARCHMENT, page_rect, border_radius=16)
+        draw.rect(surface, COLOR_LEATHER_DARK, page_rect, width=4, border_radius=16)
+        draw.rect(surface, COLOR_GOLD_DARK, page_rect.inflate(-22, -22), width=2, border_radius=12)
 
         center_x = SCREEN_WIDTH // 2
         draw_text(
@@ -2250,10 +2550,10 @@ class GameScreen:
                     )
                 elif op.kind == "choice":
                     box = pygame.Rect(view.left + 8, y, view.width - 16, op.height)
-                    pygame.draw.rect(surface, (222, 202, 162), box, border_radius=8)
-                    pygame.draw.rect(surface, COLOR_GOLD_DARK, box, width=2, border_radius=8)
+                    draw.rect(surface, (222, 202, 162), box, border_radius=8)
+                    draw.rect(surface, COLOR_GOLD_DARK, box, width=2, border_radius=8)
                     bar = pygame.Rect(box.left + 8, box.top + 8, 5, box.height - 16)
-                    pygame.draw.rect(surface, COLOR_GOLD_DARK, bar, border_radius=2)
+                    draw.rect(surface, COLOR_GOLD_DARK, bar, border_radius=2)
                     line_y = box.top + 8
                     for line in op.lines:
                         draw_text(
@@ -2290,7 +2590,7 @@ class GameScreen:
             max_scroll = self._history_max_scroll()
             if max_scroll > 0:
                 track = self._history_scrollbar_rect
-                pygame.draw.rect(surface, (200, 180, 146), track, border_radius=4)
+                draw.rect(surface, (200, 180, 146), track, border_radius=4)
                 thumb_height = max(
                     34, int(view.height * view.height / self._history_content_height)
                 )
@@ -2299,7 +2599,7 @@ class GameScreen:
                 )
                 thumb = pygame.Rect(track.left, thumb_y, track.width, thumb_height)
                 thumb_color = COLOR_GOLD if self._history_dragging else COLOR_GOLD_DARK
-                pygame.draw.rect(surface, thumb_color, thumb, border_radius=4)
+                draw.rect(surface, thumb_color, thumb, border_radius=4)
 
         max_scroll = self._history_max_scroll()
         for button in self._history_buttons:
@@ -2358,11 +2658,11 @@ class EndingScreen:
         self._hint_font = _load_font(20)
         self._backdrop = _build_ending_backdrop((SCREEN_WIDTH, SCREEN_HEIGHT))
         page_rect = pygame.Rect(150, 34, 980, 650)
-        self._page_base = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-        pygame.draw.rect(self._page_base, (10, 6, 6, 180), page_rect.move(6, 8), border_radius=18)
-        pygame.draw.rect(self._page_base, (*COLOR_PARCHMENT, 255), page_rect, border_radius=14)
-        pygame.draw.rect(self._page_base, COLOR_LEATHER_DARK, page_rect, width=4, border_radius=14)
-        pygame.draw.rect(
+        self._page_base = _Canvas((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        draw.rect(self._page_base, (10, 6, 6, 180), page_rect.move(6, 8), border_radius=18)
+        draw.rect(self._page_base, (*COLOR_PARCHMENT, 255), page_rect, border_radius=14)
+        draw.rect(self._page_base, COLOR_LEATHER_DARK, page_rect, width=4, border_radius=14)
+        draw.rect(
             self._page_base,
             COLOR_GOLD_DARK,
             page_rect.inflate(-24, -24),

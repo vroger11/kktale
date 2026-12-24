@@ -21,12 +21,20 @@ from kktale.ui import (
     EndingScreen,
     GameScreen,
     TitleScreen,
+    configure_render_scale,
+    create_frame_canvas,
 )
 
 __all__ = ["FPS", "WINDOW_TITLE", "GameApp", "create_window", "main"]
 
 WINDOW_TITLE = "KKTale"
 FPS = 60
+
+_POINTER_EVENTS = (
+    pygame.MOUSEMOTION,
+    pygame.MOUSEBUTTONDOWN,
+    pygame.MOUSEBUTTONUP,
+)
 
 type Screen = TitleScreen | GameScreen | EndingScreen
 
@@ -75,8 +83,16 @@ def init_pygame() -> None:
     pygame.font.init()
 
 
-def create_window(story: Story, locale: str = DEFAULT_LOCALE) -> pygame.Surface:
-    """Create the fixed-size game window and set its caption.
+def create_window(
+    story: Story,
+    locale: str = DEFAULT_LOCALE,
+    *,
+    fullscreen: bool = True,
+) -> pygame.Surface:
+    """Create the game window and set its caption.
+
+    The game renders into a logical 1280x720 canvas which is scaled to fit the
+    window, so the interface adapts to any screen resolution.
 
     Parameters
     ----------
@@ -84,15 +100,120 @@ def create_window(story: Story, locale: str = DEFAULT_LOCALE) -> pygame.Surface:
         Story whose localized title is included in the window caption.
     locale : str, optional
         Active locale code.
+    fullscreen : bool, optional
+        Whether to open the window fullscreen at the desktop resolution.
 
     Returns
     -------
     pygame.Surface
         The display surface used for rendering.
     """
-    screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+    if fullscreen:
+        screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    else:
+        screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.RESIZABLE)
     pygame.display.set_caption(f"{WINDOW_TITLE} - {story.title_for(locale)}")
     return screen
+
+
+def _fit_rect(window_size: tuple[int, int]) -> pygame.Rect:
+    """Compute the centered destination rectangle for the logical canvas.
+
+    Parameters
+    ----------
+    window_size : tuple[int, int]
+        Width and height of the display surface.
+
+    Returns
+    -------
+    pygame.Rect
+        Aspect-preserving rectangle centered in the window.
+    """
+    window_width, window_height = window_size
+    scale = min(window_width / SCREEN_WIDTH, window_height / SCREEN_HEIGHT)
+    width = max(1, round(SCREEN_WIDTH * scale))
+    height = max(1, round(SCREEN_HEIGHT * scale))
+    x = (window_width - width) // 2
+    y = (window_height - height) // 2
+    return pygame.Rect(x, y, width, height)
+
+
+def _to_canvas_pos(pos: tuple[int, int], dest: pygame.Rect) -> tuple[int, int]:
+    """Map a window-space pointer position into logical canvas coordinates.
+
+    Parameters
+    ----------
+    pos : tuple[int, int]
+        Pointer position in display coordinates.
+    dest : pygame.Rect
+        Destination rectangle of the logical canvas within the display.
+
+    Returns
+    -------
+    tuple[int, int]
+        Equivalent position on the logical canvas.
+    """
+    x = (pos[0] - dest.x) * SCREEN_WIDTH // dest.width
+    y = (pos[1] - dest.y) * SCREEN_HEIGHT // dest.height
+    return x, y
+
+
+def _translate_event(event: pygame.event.Event, dest: pygame.Rect) -> pygame.event.Event:
+    """Return an event whose pointer position uses logical canvas coordinates.
+
+    Parameters
+    ----------
+    event : pygame.event.Event
+        Raw pygame event in display coordinates.
+    dest : pygame.Rect
+        Destination rectangle of the logical canvas within the display.
+
+    Returns
+    -------
+    pygame.event.Event
+        Event with translated ``pos`` when it is a pointer event.
+    """
+    if event.type not in _POINTER_EVENTS:
+        return event
+    attributes = event.dict.copy()
+    attributes["pos"] = _to_canvas_pos(event.pos, dest)
+    return pygame.event.Event(event.type, attributes)
+
+
+def render_size_for_display(window: pygame.Surface) -> tuple[int, int]:
+    """Compute the native render size fitting the desktop display.
+
+    Parameters
+    ----------
+    window : pygame.Surface
+        Current display surface, used as a fallback if desktop size is unknown.
+
+    Returns
+    -------
+    tuple[int, int]
+        Pixel size used to render the interface natively.
+    """
+    desktop_sizes = pygame.display.get_desktop_sizes()
+    desktop_size = desktop_sizes[0] if desktop_sizes else window.get_size()
+    return _fit_rect(desktop_size).size
+
+
+def _toggle_fullscreen(windowed_size: tuple[int, int]) -> pygame.Surface:
+    """Toggle between fullscreen and a resizable window.
+
+    Parameters
+    ----------
+    windowed_size : tuple[int, int]
+        Size to restore when leaving fullscreen.
+
+    Returns
+    -------
+    pygame.Surface
+        The active display surface after the switch.
+    """
+    if pygame.display.is_fullscreen():
+        return pygame.display.set_mode(windowed_size, pygame.RESIZABLE)
+    return pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
 
 
 class GameApp:
@@ -268,21 +389,58 @@ class GameApp:
             Clock used to cap the frame rate and measure elapsed time.
         """
         self._running = True
+        canvas = create_frame_canvas()
+        windowed_size = (SCREEN_WIDTH, SCREEN_HEIGHT)
         try:
             while self._running:
                 delta_time = clock.tick(FPS) / 1000.0
+                display = pygame.display.get_surface() or screen
+                dest = _fit_rect(display.get_size())
                 for event in pygame.event.get():
                     if event.type == pygame.QUIT:
                         self._running = False
                         break
-                    self._screen.handle_event(event)
+                    if self._is_fullscreen_shortcut(event):
+                        if not pygame.display.is_fullscreen():
+                            windowed_size = display.get_size()
+                        display = _toggle_fullscreen(windowed_size)
+                        dest = _fit_rect(display.get_size())
+                        continue
+                    self._screen.handle_event(_translate_event(event, dest))
                 if not self._running:
                     break
                 self._screen.update(delta_time)
-                self._screen.draw(screen)
+                self._screen.draw(canvas)
+                if dest.size == canvas.get_size():
+                    display.blit(canvas, dest.topleft)
+                else:
+                    display.fill((0, 0, 0))
+                    display.blit(pygame.transform.smoothscale(canvas, dest.size), dest.topleft)
                 pygame.display.flip()
         finally:
             pygame.quit()
+
+    @staticmethod
+    def _is_fullscreen_shortcut(event: pygame.event.Event) -> bool:
+        """Return whether an event requests toggling fullscreen mode.
+
+        Parameters
+        ----------
+        event : pygame.event.Event
+            Event to inspect.
+
+        Returns
+        -------
+        bool
+            True for F11 or Alt+Enter key presses.
+        """
+        if event.type != pygame.KEYDOWN:
+            return False
+        if event.key == pygame.K_F11:
+            return True
+        return event.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and bool(
+            event.mod & pygame.KMOD_ALT
+        )
 
 
 def main() -> None:
@@ -299,12 +457,16 @@ def main() -> None:
     except StoryError as exc:
         raise SystemExit(ui_text("could_not_load_story", locale, error=exc)) from exc
 
+    fullscreen = os.environ.get("KKTALE_FULLSCREEN", "1") != "0"
     try:
         init_pygame()
-        screen = create_window(story, locale)
+        screen = create_window(story, locale, fullscreen=fullscreen)
     except pygame.error as exc:
         pygame.quit()
         raise SystemExit(ui_text("could_not_open_window", locale, error=exc)) from exc
+
+    render_size = render_size_for_display(screen)
+    configure_render_scale(render_size[1] / SCREEN_HEIGHT)
 
     clock = pygame.time.Clock()
     app = GameApp(
