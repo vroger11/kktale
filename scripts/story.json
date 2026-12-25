@@ -827,7 +827,7 @@
       "next_scene": "village_music"
     },
     "village_music": {
-      "background": "bg_village_square.png",
+      "background": "eglise.svg",
       "tint": [
         42,
         58,
@@ -904,7 +904,7 @@
       ]
     },
     "david_riddle_1": {
-      "background": "bg_village_square.png",
+      "background": "eglise.svg",
       "tint": [
         40,
         56,
@@ -965,7 +965,7 @@
       ]
     },
     "david_mock_1": {
-      "background": "bg_village_square.png",
+      "background": "eglise.svg",
       "tint": [
         40,
         56,
@@ -1035,7 +1035,7 @@
       ]
     },
     "david_riddle_2": {
-      "background": "bg_village_square.png",
+      "background": "eglise.svg",
       "tint": [
         40,
         56,
@@ -1099,7 +1099,7 @@
       ]
     },
     "david_mock_2": {
-      "background": "bg_village_square.png",
+      "background": "eglise.svg",
       "tint": [
         40,
         56,
@@ -3166,7 +3166,7 @@
       "next_scene": "back_to_david"
     },
     "back_to_david": {
-      "background": "bg_village_square.png",
+      "background": "eglise.svg",
       "tint": [
         32,
         42,
